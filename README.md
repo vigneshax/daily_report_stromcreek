@@ -16,8 +16,16 @@ Each run:
 python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md
 ```
 
-The CSV must have the header:
-`Sr No,Date,Week#,Allotment,Processed By,Message ID,Order Status,PO Number,Line,Product ID,Distributor,AX Comments,Issue related,TID`
+Optional third argument sets the run date (defaults to today). Required columns:
+`Date, Processed By, Message ID, Order Status, PO Number, Distributor, AX Comments, Issue related`
+(extra columns such as `Secondary Cat for OCR Issue`, `Dev Notes`, `Status` are tolerated).
+
+Metrics: **OCR accuracy** counts only `OCR Issue` / `OCR / Email Format` as misses;
+**strict accuracy** also counts `PO Issue` and `Storm Creek Issue`. Pre-filled
+placeholder rows (date only, no distributor/message ID) and rows with a blank
+`Issue related` are excluded. The report focuses on the latest day with reviewed
+orders and compares it with the previous day, last 5 vs prior 5 days, weekly
+trend, and last 10 vs prior 20 days for error themes and accounts.
 
 ## Known limitation
 
