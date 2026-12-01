@@ -16,8 +16,20 @@ Each run:
 python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md
 ```
 
-The CSV must have the header:
-`Sr No,Date,Week#,Allotment,Processed By,Message ID,Order Status,PO Number,Line,Product ID,Distributor,AX Comments,Issue related,TID`
+Optional 3rd argument: run date (`YYYY-MM-DD`); the report focuses on the latest
+logged day on or before it.
+
+Required columns (extra columns are ignored): `Date, Processed By, PO Number,
+Distributor, AX Comments, Issue related`. `Secondary Cat for OCR Issue` is used
+for sub-categories when filled in; otherwise the AX comment is pattern-matched.
+
+Accuracy excludes rows with blank "Issue related" (duplicates / not yet reviewed).
+"OCR accuracy" counts only app-attributable errors (`OCR Issue`, `OCR / Email Format`);
+`PO Issue` and `Storm Creek Issue` are tracked separately.
+
+Each report has auto-generated sections (headline, report-day errors, daily and
+weekly trends, category movement, accounts, recurring accounts) plus a short
+hand-written "Analyst notes" section.
 
 ## Known limitation
 
