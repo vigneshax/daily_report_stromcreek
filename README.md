@@ -13,11 +13,12 @@ Each run:
 ## Regenerating a report manually
 
 ```
-python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md
+python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md [YYYY-MM-DD]
 ```
 
-The CSV must have the header:
-`Sr No,Date,Week#,Allotment,Processed By,Message ID,Order Status,PO Number,Line,Product ID,Distributor,AX Comments,Issue related,TID`
+Required CSV columns (others are ignored): `Date, Processed By, Order Status, Distributor, AX Comments, Issue related`; optional `Secondary Cat for OCR Issue`.
+
+The report focuses on the latest logged day vs. the trailing 7/30 days. Accuracy excludes unreviewed rows (blank *Issue related*, mostly File Rejected); "OCR / Email Format" counts as an OCR-side error.
 
 ## Known limitation
 
