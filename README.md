@@ -16,8 +16,23 @@ Each run:
 python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md
 ```
 
-The CSV must have the header:
-`Sr No,Date,Week#,Allotment,Processed By,Message ID,Order Status,PO Number,Line,Product ID,Distributor,AX Comments,Issue related,TID`
+Optional `--day M/D/YYYY` picks the report day; by default it is the latest
+logged date in the sheet. Required columns: `Date, Processed By, Order Status,
+Distributor, AX Comments, Issue related` (extra columns are ignored).
+
+## What the report contains
+1. Headline: OCR accuracy and overall accuracy for the report day vs previous
+   day, last 7 logged days and prior 30 logged days.
+2. OCR error categories (field-level, from AX Comments) with 7d-vs-30d trend.
+3. Report-day OCR error action list (account, PO #, category, comment).
+4. Account trends: repeat offenders (2+ error days in 14), worst 7-day OCR
+   accuracy with change vs prior 30 days, and improved accounts.
+5–6. Daily (14 days) and weekly accuracy trend.
+7. Reviewer flag rates (labeling consistency check).
+8. Where improvement is needed.
+
+OCR accuracy counts only `OCR Issue` / `OCR / Email Format` as errors; rejected
+files and duplicates are excluded from all denominators.
 
 ## Known limitation
 
