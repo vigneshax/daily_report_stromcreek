@@ -5,19 +5,24 @@ https://docs.google.com/spreadsheets/d/1SGFQmGZ59tKD4tdWKG3o1acZsZtZM85kN3sbUKUS
 
 Each run:
 1. Pulls the "Live Orders" sheet (CSV export via the Google Drive connector).
-2. Runs `scripts/generate_report.py` on that CSV to categorize errors ("Issue
-   related" + recurring themes in "AX Comments"), compute per-day/per-distributor/
-   per-associate accuracy, and flag where accuracy is weakest.
-3. Writes the result to `reports/YYYY-MM-DD.md`.
+2. Runs `scripts/generate_report.py` on that CSV. The report covers the latest
+   fully-reviewed day, since the current day is usually still being reviewed:
+   - overall accuracy, plus OCR-only accuracy that leaves out PO and Storm Creek issues
+   - comparison with the prior 5 days, week over week, the last 30 days, and by month
+   - OCR error fields grouped from "AX Comments", with rising/falling trends
+   - a fix list of every error flagged on the report day
+   - repeat-failure accounts and the accounts with the lowest accuracy
+   - false flags (correct fields the app still flagged for review)
+3. Writes the result to `reports/<run date>.md`.
 
 ## Regenerating a report manually
 
 ```
-python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md
+python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md [report-day YYYY-MM-DD]
 ```
 
-The CSV must have the header:
-`Sr No,Date,Week#,Allotment,Processed By,Message ID,Order Status,PO Number,Line,Product ID,Distributor,AX Comments,Issue related,TID`
+Columns are read by name. The required ones are `Date, Processed By, PO Number,
+Distributor, AX Comments, Issue related`.
 
 ## Known limitation
 
