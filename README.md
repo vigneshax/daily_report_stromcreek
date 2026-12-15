@@ -5,24 +5,22 @@ https://docs.google.com/spreadsheets/d/1SGFQmGZ59tKD4tdWKG3o1acZsZtZM85kN3sbUKUS
 
 Each run:
 1. Pulls the "Live Orders" sheet (CSV export via the Google Drive connector).
-2. Runs `scripts/generate_report.py` on that CSV to categorize errors ("Issue
-   related" + recurring themes in "AX Comments"), compute per-day/per-distributor/
-   per-associate accuracy, and flag where accuracy is weakest.
-3. Writes the result to `reports/YYYY-MM-DD.md`.
+2. Runs `scripts/generate_report.py` on that CSV. The report focuses on the latest
+   logged day and puts it in context with the last 5 / prior 5 / last 20 / prior 20
+   logged days, weekly trend, error themes (from "AX Comments"), account trends
+   (regressing / improving distributors), recurring PO issues and reviewer volume.
+3. Appends analyst notes ("Where improvement is needed") and writes `reports/YYYY-MM-DD.md`.
+
+## Metrics
+- **OCR accuracy** = 1 − (OCR Issue + OCR / Email Format) / reviewed orders, which counts only errors the OCR logic owns.
+- **Order accuracy** = Accurate Orders / reviewed orders, which counts every flagged order (PO and Storm Creek issues included).
+- Rows with a blank "Issue related" are treated as not reviewed and excluded.
 
 ## Regenerating a report manually
 
 ```
-python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md
+python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md [YYYY-MM-DD]
 ```
 
-The CSV must have the header:
-`Sr No,Date,Week#,Allotment,Processed By,Message ID,Order Status,PO Number,Line,Product ID,Distributor,AX Comments,Issue related,TID`
-
-## Known limitation
-
-The Google Drive export used to pull the CSV only returns the sheet's default
-tab ("Live Orders") at full row fidelity. The spreadsheet's other tabs
-("Errors Encountered", "External Errors - Client", "Action Tracker",
-"Distributor Wise issues") are read at sample fidelity only and are folded
-into the report as qualitative context, not full row-level stats.
+The script reads columns by name: Date, Processed By, PO Number, Distributor,
+AX Comments, Issue related. Extra columns are ignored.
