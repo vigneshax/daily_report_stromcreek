@@ -16,8 +16,19 @@ Each run:
 python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md
 ```
 
-The CSV must have the header:
-`Sr No,Date,Week#,Allotment,Processed By,Message ID,Order Status,PO Number,Line,Product ID,Distributor,AX Comments,Issue related,TID`
+Optional third arg: run date (YYYY-MM-DD). The report covers the latest date
+with reviewed rows (non-empty "Issue related"); placeholder rows with no review
+yet are excluded from accuracy and noted as in-progress.
+
+Metrics:
+- Overall accuracy = Accurate Orders / reviewed orders.
+- System (OCR/logic) accuracy = 1 - (OCR Issue + OCR / Email Format) / reviewed.
+  PO Issue and Storm Creek Issue are tracked separately (not extraction defects).
+
+Sections: headline (day vs prev day / 7d / prior 7d / 30d / all time), daily and
+weekly trend, error themes (OCR vs PO-side) with week-over-week trend, worst and
+repeat-offender accounts, most improved/declined accounts, associate view,
+auto-generated action list, and every flagged order for the report day.
 
 ## Known limitation
 
