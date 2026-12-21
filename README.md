@@ -13,11 +13,24 @@ Each run:
 ## Regenerating a report manually
 
 ```
-python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md
+python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md [YYYY-MM-DD]
 ```
 
-The CSV must have the header:
-`Sr No,Date,Week#,Allotment,Processed By,Message ID,Order Status,PO Number,Line,Product ID,Distributor,AX Comments,Issue related,TID`
+Columns are matched by header name, so extra columns (Secondary Cat, Dev Notes,
+Status...) are fine. Required: Date, Processed By, PO Number, Distributor,
+AX Comments, Issue related.
+
+## Report contents (focused on the latest logged day)
+1. Headline: order accuracy and **OCR accuracy** (OCR Issue + OCR/Email Format
+   only; PO Issue and Storm Creek Issue are not OCR defects) for latest day,
+   previous day, last 5 days, prior 20 days, all-time.
+2. Weekly trend (8 weeks) and daily trend (10 working days).
+3. Error themes from AX Comments (rate per 100 orders, 5d vs prior 20d) and the
+   full list of flagged orders on the latest day.
+4. Accounts: highest OCR error volume, getting worse / improving (10d vs prior
+   10d), chronic accounts (OCR errors on 3+ of the last 20 days).
+5. Reviewer flag rates (last 5 days).
+6. Auto-ranked improvement areas with top accounts and example comments.
 
 ## Known limitation
 
