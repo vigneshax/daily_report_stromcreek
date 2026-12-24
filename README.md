@@ -1,28 +1,27 @@
 # Daily OCR Accuracy Report — Storm Creek
 
-Generates a daily report from the "Live Orders" tab of the tracker sheet:
+Generates a daily report from the tracker sheet:
 https://docs.google.com/spreadsheets/d/1SGFQmGZ59tKD4tdWKG3o1acZsZtZM85kN3sbUKUSGH4
 
 Each run:
-1. Pulls the "Live Orders" sheet (CSV export via the Google Drive connector).
-2. Runs `scripts/generate_report.py` on that CSV to categorize errors ("Issue
-   related" + recurring themes in "AX Comments"), compute per-day/per-distributor/
-   per-associate accuracy, and flag where accuracy is weakest.
-3. Writes the result to `reports/YYYY-MM-DD.md`.
-
-## Regenerating a report manually
+1. Export the whole spreadsheet as `.xlsx` via the Google Drive connector
+   (`exportMimeType` = `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`).
+   This includes every tab in full; the CSV export only returns the first tab.
+2. Run the generator to get the numbers, then write the day's findings in a notes
+   file and run it again with the notes included.
+3. Save to `reports/YYYY-MM-DD.md`, named by run date. The report covers the latest
+   date in "Live Orders", normally the day before.
 
 ```
-python3 scripts/generate_report.py path/to/live_orders.csv reports/YYYY-MM-DD.md
+python3 -I scripts/generate_report.py tracker.xlsx reports/YYYY-MM-DD.md [notes.md]
 ```
 
-The CSV must have the header:
-`Sr No,Date,Week#,Allotment,Processed By,Message ID,Order Status,PO Number,Line,Product ID,Distributor,AX Comments,Issue related,TID`
+Requires `openpyxl`.
 
-## Known limitation
+## Definitions
 
-The Google Drive export used to pull the CSV only returns the sheet's default
-tab ("Live Orders") at full row fidelity. The spreadsheet's other tabs
-("Errors Encountered", "External Errors - Client", "Action Tracker",
-"Distributor Wise issues") are read at sample fidelity only and are folded
-into the report as qualitative context, not full row-level stats.
+- Accuracy = "Accurate Orders" / all logged orders. Rejected files have no verdict
+  and count against accuracy.
+- OCR errors = "OCR Issue" + "OCR / Email Format".
+- Error categories are keyword matches on reviewer comments (`THEMES` in the script),
+  because the sheet's secondary category column is not always filled in.

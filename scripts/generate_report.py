@@ -1,202 +1,173 @@
 #!/usr/bin/env python3
 """
-Generates the Storm Creek daily OCR accuracy/error report from a CSV export
-of the "Live Orders" sheet in the tracker spreadsheet:
-https://docs.google.com/spreadsheets/d/1SGFQmGZ59tKD4tdWKG3o1acZsZtZM85kN3sbUKUSGH4
+Generate the Storm Creek daily OCR accuracy report from an .xlsx export of the
+tracker spreadsheet (all tabs export at full fidelity in that format).
 
 Usage:
-    python3 generate_report.py <live_orders.csv> <output_report.md>
+    python3 -I generate_report.py <tracker.xlsx> <output.md> [notes.md]
 
-The CSV must have the header:
-Sr No,Date,Week#,Allotment,Processed By,Message ID,Order Status,PO Number,
-Line,Product ID,Distributor,AX Comments,Issue related,TID
+notes.md, if given, is inserted after the headline (hand-written findings).
+The report covers the latest date in "Live Orders". Requires openpyxl.
 """
-import csv
 import re
 import sys
-import datetime
 from collections import Counter, defaultdict
 
-ISSUE_CATEGORIES = ("OCR Issue", "PO Issue", "Storm Creek Issue")
+import openpyxl
 
-THEME_BUCKETS = {
-    "STC (State To Credit)": r"\bSTC\b|state to credit",
-    "Reporting Group / AIM / Facilis": r"reporting group|\bRG:?\b|\bAIM\b|facilis",
-    "Ship To / Address": r"ship ?to|shipping address|secondline|second line",
-    "Account Number / Shipping Acct ID": r"account number|acct|account id",
-    "PO Number": r"po number|po#|po #",
-    "PO Contact Email/Mail": r"po contact|po mail|contact email",
-    "Quantity/Qty": r"\bqty\b|quantity",
-    "Color/Size": r"\bcolor\b|\bsize\b",
-    "Ship Method": r"ship method|shipping method|carrier",
-    "Company Name": r"company name",
-    "Product ID / Part ID / SKU": r"product id|part id|\bsku\b",
+ACC, PO, SC = "Accurate Orders", "PO Issue", "Storm Creek Issue"
+OCR = ("OCR Issue", "OCR / Email Format")
+WINDOW = 10  # logged days per comparison window
+
+# One order can match several themes. Matched against reviewer free text (typos included).
+THEMES = {
+    "Reporting group (RG)": r"\brg\b|report(ing)? group",
+    "STC": r"\bstc\b",
+    "Account number": r"acc?ount\s+num|distributor acc?ount|customer (number|account)|acct",
+    "Shipping account ID": r"shipping acc?ount|shipper|account id",
+    "Order type": r"order type",
+    "Ship method / carrier": r"ship(ping)? ?method|carrier|ground|next day|\d ?day|\bpsst\b",
+    "Ship-to / address": r"ship ?to\b|address|second ?line",
+    "Line / part ID / product": r"part ?id|\bline\b(?! ?qty)|line record|product (id|code|detail)|item .*not captured|"
+                                r"requested .*(captur|created)|\d{4}s? (was )?not captured|sku",
+    "Quantity": r"\bqty\b|quantity",
+    "Color / size": r"colou?r|\bsize",
+    "PO number": r"po ?(number|#)",
+    "PO total / price": r"po total|pric(e|ing)|discount",
+    "Ship date": r"ship ?date|in.?hands",
+    "PO contact / email": r"po contact|e-?mail|contact",
 }
 
 
-def parse_date(s):
-    m, d, y = s.strip().split("/")
-    return datetime.date(int(y), int(m), int(d))
+def load(path):
+    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+
+    def tab(name):
+        it = wb[name].iter_rows(values_only=True)
+        head = [str(c or "").strip() for c in next(it)]
+        out = []
+        for r in it:
+            d = dict(zip(head, r))
+            if hasattr(d.get("Date"), "date"):
+                d["d"] = d["Date"].date()
+                d["issue"] = re.sub(r"\s+", " ", str(d.get("Issue related") or "")).strip()
+                d["c"] = re.sub(r"\s+", " ", str(d.get("AX Comments") or "")).strip()
+                d["dist"] = re.sub(r"\s+", " ", str(d.get("Distributor") or "")).strip()
+                out.append(d)
+        return out
+    return tab("Live Orders"), tab("Fully Automated Order")
 
 
-def load_rows(csv_path):
-    rows = [r for r in csv.DictReader(open(csv_path, newline="", encoding="utf-8"))]
-    rows = [r for r in rows if r["Date"].strip()]
+def themes(r):
+    return [n for n, p in THEMES.items() if re.search(p, r["c"], re.I)] or ["Other / unclear"]
+
+
+def is_ocr(r):
+    return r["issue"] in OCR
+
+
+def pct(a, b):
+    return f"{a / b * 100:.1f}%" if b else "n/a"
+
+
+def stats(rows):
+    c = Counter(r["issue"] for r in rows)
+    return dict(n=len(rows), acc=c[ACC], ocr=sum(c[o] for o in OCR), po=c[PO], sc=c[SC],
+                none=len(rows) - c[ACC] - c[PO] - c[SC] - sum(c[o] for o in OCR))
+
+
+def table(head, rows):
+    esc = lambda x: str(x).replace("|", "\\|")
+    return ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + \
+           ["| " + " | ".join(esc(c) for c in r) + " |" for r in rows] + [""]
+
+
+def stat_row(label, s):
+    return [label, s["n"], s["acc"], pct(s["acc"], s["n"]), s["ocr"], pct(s["ocr"], s["n"]), s["po"], s["sc"], s["none"]]
+
+
+def fmt(v):
+    if hasattr(v, "strftime"):
+        return "(date in PO cell)"
+    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v if v is not None else "")
+
+
+def render(rows, auto, notes=""):
+    days = sorted({r["d"] for r in rows})
+    day = days[-1]
+    cur, prev = set(days[-WINDOW - 1:-1]), set(days[-2 * WINDOW - 1:-WINDOW - 1])
+    today = [r for r in rows if r["d"] == day]
+    C, P = [r for r in rows if r["d"] in cur], [r for r in rows if r["d"] in prev]
+    t, c, p, a = stats(today), stats(C), stats(P), stats(rows)
+    HEAD = ["Period", "Orders", "Accurate", "Accuracy", "OCR errors", "OCR error rate", "PO issues", "Storm Creek", "No verdict"]
+    o = [f"# Storm Creek OCR Daily Report: {day}", "",
+         f"Source: Live Orders tab, {len(rows):,} orders, {days[0]} to {day}.", "", "## Headline", ""]
+    o += table(HEAD, [stat_row(f"**{day}**", t), stat_row(f"Prior {WINDOW} logged days", c),
+                      stat_row(f"{WINDOW} logged days before that", p), stat_row("All since " + str(days[0]), a)])
+    o += ["Accuracy = Accurate Orders / all logged orders (same definition as earlier reports). "
+          "\"No verdict\" rows are mostly rejected or duplicate files and count against accuracy. "
+          "OCR errors include \"OCR / Email Format\".", ""]
+    if notes:
+        o += [notes.strip(), ""]
+
+    tt, ct, pt = (Counter(x for r in s if is_ocr(r) for x in themes(r)) for s in (today, C, P))
+    o += ["## OCR error categories", "", "From reviewer comments; one order can count in more than one category.", ""]
+    o += table(["Category", str(day), f"Prior {WINDOW} days: total", "Per day", f"{WINDOW} days before that"],
+               [[k, tt[k], ct[k], f"{ct[k] / len(cur):.1f}", pt[k]]
+                for k in sorted(set(tt) | set(ct) | set(pt), key=lambda k: (-tt[k] - ct[k], k))])
+
+    o += ["## Accounts", "", f"Last {WINDOW + 1} logged days including {day}, accounts with 2 or more OCR errors, most errors first. "
+          "\"Before\" is the 10 logged days before that.", ""]
+    names = {}
+    g, gp = defaultdict(list), defaultdict(list)
+    for r in C + today:
+        names.setdefault(r["dist"].lower(), r["dist"])
+        g[r["dist"].lower()].append(r)
+    for r in P:
+        gp[r["dist"].lower()].append(r)
+    acct = []
+    for k, rs in g.items():
+        s, b = stats(rs), stats(gp[k])
+        if k and s["ocr"] >= 2:
+            top = Counter(x for r in rs if is_ocr(r) for x in themes(r)).most_common(3)
+            acct.append((s["ocr"], [names[k], s["n"], pct(s["acc"], s["n"]), s["ocr"], pct(s["ocr"], s["n"]),
+                                    pct(b["ocr"], b["n"]) + f" ({b['ocr']}/{b['n']})",
+                                    ", ".join(f"{x} {n}" for x, n in top)]))
+    acct.sort(key=lambda x: (-x[0], x[1][1]))
+    o += table(["Account", "Orders", "Accuracy", "OCR errors", "OCR error rate", "Before", "Main causes"], [x[1] for x in acct])
+
+    o += ["## Weekly trend", ""]
+    wk = defaultdict(list)
     for r in rows:
-        r["_date"] = parse_date(r["Date"])
-    return rows
+        wk[r["d"].isocalendar()[:2]].append(r)
+    o += table(["Week of"] + HEAD[1:], [stat_row(min(r["d"] for r in v), stats(v)) for _, v in sorted(wk.items())])
+    o += [f"## Daily trend, last {WINDOW + 1} logged days", ""]
+    o += table(["Date"] + HEAD[1:], [stat_row(d, stats([r for r in rows if r["d"] == d])) for d in days[-WINDOW - 1:]])
 
+    o += ["## Fully automated orders (no review)", ""]
+    ad = [r for r in auto if r["d"] == day]
+    x, y = stats(ad), stats(auto)
+    o += [f"- {day}: {x['acc']}/{x['n']} accurate, {x['ocr']} OCR errors.",
+          f"- Since {min(r['d'] for r in auto)}: {y['acc']}/{y['n']} accurate ({pct(y['acc'], y['n'])}), "
+          f"{y['ocr']} OCR errors, {y['po']} PO issues.",
+          f"- Flagged but accurate: {sum(r['issue'] == ACC and str(r.get('Flagged')).lower() == 'yes' for r in auto)} "
+          f"of {y['acc']} accurate orders.", ""]
 
-def theme_breakdown(issue_rows):
-    counts = Counter()
-    for r in issue_rows:
-        c = r["AX Comments"]
-        for name, pat in THEME_BUCKETS.items():
-            if re.search(pat, c, re.IGNORECASE):
-                counts[name] += 1
-    return counts
-
-
-def daily_trend(rows):
-    by_date = defaultdict(list)
-    for r in rows:
-        by_date[r["_date"]].append(r)
-    out = []
-    for d in sorted(by_date):
-        recs = by_date[d]
-        total = len(recs)
-        acc = sum(1 for r in recs if r["Issue related"] == "Accurate Orders")
-        ocr = sum(1 for r in recs if r["Issue related"] == "OCR Issue")
-        po = sum(1 for r in recs if r["Issue related"] == "PO Issue")
-        sc = sum(1 for r in recs if r["Issue related"] == "Storm Creek Issue")
-        out.append(
-            dict(date=d, total=total, accurate=acc, ocr=ocr, po=po, sc=sc,
-                 accuracy_pct=(acc / total * 100 if total else 0))
-        )
-    return out
-
-
-def distributor_breakdown(rows, min_orders=15):
-    by_dist = defaultdict(list)
-    for r in rows:
-        if r["Distributor"].strip():
-            by_dist[r["Distributor"]].append(r)
-    out = []
-    for dist, recs in by_dist.items():
-        if len(recs) < min_orders:
-            continue
-        total = len(recs)
-        acc = sum(1 for r in recs if r["Issue related"] == "Accurate Orders")
-        out.append(dict(distributor=dist, total=total, accurate=acc,
-                         accuracy_pct=acc / total * 100))
-    out.sort(key=lambda x: x["accuracy_pct"])
-    return out
-
-
-def associate_breakdown(rows):
-    by_assoc = defaultdict(list)
-    for r in rows:
-        if r["Processed By"].strip():
-            by_assoc[r["Processed By"]].append(r)
-    out = []
-    for assoc, recs in by_assoc.items():
-        total = len(recs)
-        acc = sum(1 for r in recs if r["Issue related"] == "Accurate Orders")
-        out.append(dict(associate=assoc, total=total, accurate=acc,
-                         accuracy_pct=acc / total * 100))
-    out.sort(key=lambda x: -x["total"])
-    return out
-
-
-def render_report(rows, report_date):
-    trend = daily_trend(rows)
-    issue_rows = [r for r in rows if r["Issue related"] in ISSUE_CATEGORIES]
-    themes = theme_breakdown(issue_rows)
-    dists = distributor_breakdown(rows)
-    assocs = associate_breakdown(rows)
-
-    total = len(rows)
-    acc_total = sum(1 for r in rows if r["Issue related"] == "Accurate Orders")
-    overall_pct = acc_total / total * 100 if total else 0
-
-    recent = trend[-3:] if len(trend) >= 3 else trend
-    recent_total = sum(d["total"] for d in recent)
-    recent_acc = sum(d["accurate"] for d in recent)
-    recent_pct = recent_acc / recent_total * 100 if recent_total else 0
-
-    first = trend[:3] if len(trend) >= 3 else trend
-    first_total = sum(d["total"] for d in first)
-    first_acc = sum(d["accurate"] for d in first)
-    first_pct = first_acc / first_total * 100 if first_total else 0
-
-    lines = []
-    lines.append(f"# Storm Creek OCR Daily Report — {report_date}")
-    lines.append("")
-    lines.append(f"Data source: Live Orders sheet, {total} orders logged, "
-                 f"{trend[0]['date']} to {trend[-1]['date']}.")
-    lines.append("")
-    lines.append("## Headline")
-    lines.append(f"- Overall accuracy (all logged orders): **{overall_pct:.1f}%** "
-                 f"({acc_total}/{total})")
-    lines.append(f"- Last 3 logged days: **{recent_pct:.1f}%** ({recent_acc}/{recent_total})")
-    lines.append(f"- First 3 logged days: **{first_pct:.1f}%** ({first_acc}/{first_total})")
-    trend_word = "improved" if recent_pct > first_pct else "declined"
-    lines.append(f"- Trend: accuracy has **{trend_word}** by "
-                 f"{abs(recent_pct - first_pct):.1f} points since the start of this window.")
-    lines.append("")
-
-    lines.append("## Daily trend")
-    lines.append("")
-    lines.append("| Date | Orders | Accurate | Accuracy % | OCR Issue | PO Issue | Storm Creek Issue |")
-    lines.append("|---|---|---|---|---|---|---|")
-    for d in trend:
-        lines.append(f"| {d['date']} | {d['total']} | {d['accurate']} | "
-                     f"{d['accuracy_pct']:.1f}% | {d['ocr']} | {d['po']} | {d['sc']} |")
-    lines.append("")
-
-    lines.append("## Error categorization (recurring themes in flagged orders)")
-    lines.append("")
-    lines.append(f"Out of {len(issue_rows)} flagged orders, comment themes break down as "
-                 "(a single order can carry more than one theme):")
-    lines.append("")
-    lines.append("| Theme | Count | % of flagged orders |")
-    lines.append("|---|---|---|")
-    for name, count in themes.most_common():
-        lines.append(f"| {name} | {count} | {count/len(issue_rows)*100:.1f}% |")
-    lines.append("")
-
-    lines.append("## Accounts/distributors needing the most attention")
-    lines.append("")
-    lines.append("(Accounts with 15+ orders in the logged window, sorted worst first)")
-    lines.append("")
-    lines.append("| Distributor | Orders | Accuracy % |")
-    lines.append("|---|---|---|")
-    for d in dists[:10]:
-        lines.append(f"| {d['distributor']} | {d['total']} | {d['accuracy_pct']:.1f}% |")
-    lines.append("")
-
-    lines.append("## Associate accuracy (orders processed)")
-    lines.append("")
-    lines.append("| Processed By | Orders | Accuracy % |")
-    lines.append("|---|---|---|")
-    for a in assocs:
-        lines.append(f"| {a['associate']} | {a['total']} | {a['accuracy_pct']:.1f}% |")
-    lines.append("")
-
-    return "\n".join(lines)
+    o += [f"## Every order with a problem on {day}", ""]
+    o += table(["Row", "Batch", "Account", "PO", "TID", "Type", "Reviewer comment"],
+               [[fmt(r["Sr No"]), fmt(r["Allotment"]), r["dist"], fmt(r["PO Number"]), fmt(r["TID"]),
+                 r["issue"] or fmt(r["Order Status"]) + ", no verdict", r["c"]] for r in today if r["issue"] != ACC])
+    return "\n".join(o)
 
 
 def main():
-    if len(sys.argv) != 3:
-        print(__doc__)
-        sys.exit(1)
-    csv_path, out_path = sys.argv[1], sys.argv[2]
-    rows = load_rows(csv_path)
-    report_date = datetime.date.today().isoformat()
-    report = render_report(rows, report_date)
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(report)
-    print(f"Wrote report to {out_path}")
+    if len(sys.argv) not in (3, 4):
+        sys.exit(__doc__)
+    rows, auto = load(sys.argv[1])
+    notes = open(sys.argv[3], encoding="utf-8").read() if len(sys.argv) == 4 else ""
+    with open(sys.argv[2], "w", encoding="utf-8") as f:
+        f.write(render(rows, auto, notes))
+    print("Wrote", sys.argv[2])
 
 
 if __name__ == "__main__":
