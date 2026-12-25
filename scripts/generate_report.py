@@ -1,203 +1,166 @@
 #!/usr/bin/env python3
-"""
-Generates the Storm Creek daily OCR accuracy/error report from a CSV export
-of the "Live Orders" sheet in the tracker spreadsheet:
-https://docs.google.com/spreadsheets/d/1SGFQmGZ59tKD4tdWKG3o1acZsZtZM85kN3sbUKUSGH4
+"""Storm Creek daily OCR accuracy report, built from an .xlsx export of the tracker.
 
-Usage:
-    python3 generate_report.py <live_orders.csv> <output_report.md>
+Usage: python3 generate_report.py <tracker.xlsx> <output.md> [insights.md]
 
-The CSV must have the header:
-Sr No,Date,Week#,Allotment,Processed By,Message ID,Order Status,PO Number,
-Line,Product ID,Distributor,AX Comments,Issue related,TID
+insights.md (optional) is hand-written analysis inserted under the headline.
+The latest logged day is compared with the 20 logged days before it, and
+accounts are compared over the last 5 logged days vs the 5 before.
+
+Accuracy     = Accurate Orders / categorised orders
+Capture rate = 1 - (OCR Issue + OCR / Email Format) / categorised orders
+Rows with no "Issue related" value (rejected, duplicate, pending) are excluded.
 """
-import csv
+import datetime
 import re
 import sys
-import datetime
-from collections import Counter, defaultdict
 
-ISSUE_CATEGORIES = ("OCR Issue", "PO Issue", "Storm Creek Issue")
+import pandas as pd
 
-THEME_BUCKETS = {
-    "STC (State To Credit)": r"\bSTC\b|state to credit",
-    "Reporting Group / AIM / Facilis": r"reporting group|\bRG:?\b|\bAIM\b|facilis",
-    "Ship To / Address": r"ship ?to|shipping address|secondline|second line",
-    "Account Number / Shipping Acct ID": r"account number|acct|account id",
-    "PO Number": r"po number|po#|po #",
-    "PO Contact Email/Mail": r"po contact|po mail|contact email",
-    "Quantity/Qty": r"\bqty\b|quantity",
-    "Color/Size": r"\bcolor\b|\bsize\b",
-    "Ship Method": r"ship method|shipping method|carrier",
-    "Company Name": r"company name",
-    "Product ID / Part ID / SKU": r"product id|part id|\bsku\b",
+OCR = ["OCR Issue", "OCR / Email Format"]
+# Matched against each numbered clause of "AX Comments"; one order can hit several.
+THEMES = {
+    "Reporting group (RG)": r"\brg\b|report(ing)? group",
+    "Account number": r"account (number|was)|wrong account|incorrect account",
+    "Order type": r"order type",
+    "Line / part ID / product": r"part ?id|\bline\b|product (id|\d|details)|requested (lh-)?\d{4}|partid",
+    "STC": r"\bstc\b",
+    "Ship-to / address": r"ship ?to|address",
+    "Ship method / shipping acct": r"ship(ping)? ?method|shipping account|next day",
+    "PO number": r"po (number|no\b)",
+    "PO total": r"po total",
+    "Quantity": r"quantity|\bqty\b",
+    "Colour / size": r"colou?r|\bsize\b|\d?xl",
+    "Company name": r"company name",
 }
+FALSE_FLAG = r"unn?ecess?ar\w*\s+flag"
 
 
-def parse_date(s):
-    m, d, y = s.strip().split("/")
-    return datetime.date(int(y), int(m), int(d))
+def load(path):
+    d = pd.read_excel(path, sheet_name="Live Orders", dtype=object)
+    d.columns = [str(c).strip() for c in d.columns]
+    d = d[d["Date"].notna()].copy()
+    d["day"] = pd.to_datetime(d["Date"]).dt.date
+    for c in ("Issue related", "AX Comments", "Distributor", "Processed By"):
+        d[c] = d[c].where(d[c].notna(), "").astype(str).str.strip()
+    d["Allotment"] = d["Allotment"].astype(str)
+    d["cat"] = d["Issue related"] != ""
+    d["acc"] = d["Issue related"] == "Accurate Orders"
+    d["ocr"] = d["Issue related"].isin(OCR)
+    return d
 
 
-def load_rows(csv_path):
-    rows = [r for r in csv.DictReader(open(csv_path, newline="", encoding="utf-8"))]
-    rows = [r for r in rows if r["Date"].strip()]
-    for r in rows:
-        r["_date"] = parse_date(r["Date"])
-    return rows
-
-
-def theme_breakdown(issue_rows):
-    counts = Counter()
-    for r in issue_rows:
-        c = r["AX Comments"]
-        for name, pat in THEME_BUCKETS.items():
-            if re.search(pat, c, re.IGNORECASE):
-                counts[name] += 1
-    return counts
-
-
-def daily_trend(rows):
-    by_date = defaultdict(list)
-    for r in rows:
-        by_date[r["_date"]].append(r)
-    out = []
-    for d in sorted(by_date):
-        recs = by_date[d]
-        total = len(recs)
-        acc = sum(1 for r in recs if r["Issue related"] == "Accurate Orders")
-        ocr = sum(1 for r in recs if r["Issue related"] == "OCR Issue")
-        po = sum(1 for r in recs if r["Issue related"] == "PO Issue")
-        sc = sum(1 for r in recs if r["Issue related"] == "Storm Creek Issue")
-        out.append(
-            dict(date=d, total=total, accurate=acc, ocr=ocr, po=po, sc=sc,
-                 accuracy_pct=(acc / total * 100 if total else 0))
-        )
-    return out
-
-
-def distributor_breakdown(rows, min_orders=15):
-    by_dist = defaultdict(list)
-    for r in rows:
-        if r["Distributor"].strip():
-            by_dist[r["Distributor"]].append(r)
-    out = []
-    for dist, recs in by_dist.items():
-        if len(recs) < min_orders:
+def themes(comment):
+    hit = set()
+    # Drop clauses that only say a correct field was flagged
+    for clause in re.split(r"(?:^|[\s.,])\d\s*[.,)]\s*", comment):
+        if re.search(FALSE_FLAG, clause, re.I):
             continue
-        total = len(recs)
-        acc = sum(1 for r in recs if r["Issue related"] == "Accurate Orders")
-        out.append(dict(distributor=dist, total=total, accurate=acc,
-                         accuracy_pct=acc / total * 100))
-    out.sort(key=lambda x: x["accuracy_pct"])
+        hit |= {n for n, p in THEMES.items() if re.search(p, clause, re.I)}
+    return hit or {"Other"}
+
+
+def stats(x):
+    c = x[x.cat]
+    n = len(c)
+    return dict(n=n, ok=int(c.acc.sum()), ocr=int(c.ocr.sum()),
+                po=int((c["Issue related"] == "PO Issue").sum()),
+                sc=int((c["Issue related"] == "Storm Creek Issue").sum()),
+                acc=100 * c.acc.sum() / n if n else float("nan"),
+                cap=100 * (1 - c.ocr.sum() / n) if n else float("nan"))
+
+
+def table(head, rows):
+    return ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + \
+           ["| " + " | ".join(str(v) for v in r) + " |" for r in rows] + [""]
+
+
+def cell(s, n=170):
+    s = re.sub(r"\s+", " ", str(s)).replace("|", "/").strip()
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def theme_counts(x):
+    out = {}
+    for c in x[x.ocr]["AX Comments"]:
+        for t in themes(c):
+            out[t] = out.get(t, 0) + 1
     return out
 
 
-def associate_breakdown(rows):
-    by_assoc = defaultdict(list)
-    for r in rows:
-        if r["Processed By"].strip():
-            by_assoc[r["Processed By"]].append(r)
-    out = []
-    for assoc, recs in by_assoc.items():
-        total = len(recs)
-        acc = sum(1 for r in recs if r["Issue related"] == "Accurate Orders")
-        out.append(dict(associate=assoc, total=total, accurate=acc,
-                         accuracy_pct=acc / total * 100))
-    out.sort(key=lambda x: -x["total"])
-    return out
+def render(d, insights):
+    days = sorted(d.day.unique())
+    last, base = days[-1], days[-21:-1]
+    t, b = d[d.day == last], d[d.day.isin(base)]
+    s, sb = stats(t), stats(b)
+    L = [f"# Storm Creek OCR daily report: {datetime.date.today()}", "",
+         f"Latest logged day: **{last:%a %d %b %Y}** ({len(t)} orders, "
+         f"{len(t) - s['n']} uncategorised). Baseline: the {len(base)} logged days before it.", ""]
+    L += table(["", "Latest day", "Baseline", "Change"], [
+        ["Accuracy", f"{s['acc']:.1f}% ({s['ok']}/{s['n']})", f"{sb['acc']:.1f}%", f"{s['acc']-sb['acc']:+.1f} pts"],
+        ["Capture rate (OCR errors only)", f"{s['cap']:.1f}%", f"{sb['cap']:.1f}%", f"{s['cap']-sb['cap']:+.1f} pts"],
+        ["OCR errors", s["ocr"], f"{sb['ocr']/len(base):.1f}/day", ""],
+        ["PO issues", s["po"], f"{sb['po']/len(base):.1f}/day", ""],
+        ["Storm Creek issues", s["sc"], f"{sb['sc']/len(base):.1f}/day", ""]])
+    if insights:
+        L += [insights.strip(), ""]
 
+    L += ["## OCR error categories", "",
+          "From reviewer comments. One order can count in several categories.", ""]
+    tc, bc = theme_counts(t), theme_counts(b)
+    L += table(["Category", "Latest day", "Baseline per day", "Baseline total"],
+               [[k, tc.get(k, 0), f"{bc.get(k, 0)/len(base):.1f}", bc.get(k, 0)]
+                for k in sorted(set(tc) | set(bc), key=lambda k: (-tc.get(k, 0), -bc.get(k, 0)))])
 
-def render_report(rows, report_date):
-    trend = daily_trend(rows)
-    issue_rows = [r for r in rows if r["Issue related"] in ISSUE_CATEGORIES]
-    themes = theme_breakdown(issue_rows)
-    dists = distributor_breakdown(rows)
-    assocs = associate_breakdown(rows)
+    L += ["## Accuracy by batch (allotment), latest day", ""]
+    L += table(["Allotment", "Orders", "Accuracy", "OCR errors"],
+               [[a, stats(g)["n"], f"{stats(g)['acc']:.1f}%", stats(g)["ocr"]] for a, g in t.groupby("Allotment")])
 
-    total = len(rows)
-    acc_total = sum(1 for r in rows if r["Issue related"] == "Accurate Orders")
-    overall_pct = acc_total / total * 100 if total else 0
+    L += ["## Daily trend, last 15 logged days", ""]
+    L += table(["Date", "Orders", "Accuracy", "Capture rate", "OCR", "PO", "Storm Creek"],
+               [[f"{x:%a %d %b}", q["n"], f"{q['acc']:.1f}%", f"{q['cap']:.1f}%", q["ocr"], q["po"], q["sc"]]
+                for x in days[-15:] for q in [stats(d[d.day == x])]])
+    L += ["## Monthly trend", ""]
+    L += table(["Month", "Orders", "Accuracy", "Capture rate"],
+               [[m, q["n"], f"{q['acc']:.1f}%", f"{q['cap']:.1f}%"]
+                for m, g in d.groupby(d.day.map(lambda x: f"{x:%Y-%m}")) for q in [stats(g)]])
 
-    recent = trend[-3:] if len(trend) >= 3 else trend
-    recent_total = sum(d["total"] for d in recent)
-    recent_acc = sum(d["accurate"] for d in recent)
-    recent_pct = recent_acc / recent_total * 100 if recent_total else 0
-
-    first = trend[:3] if len(trend) >= 3 else trend
-    first_total = sum(d["total"] for d in first)
-    first_acc = sum(d["accurate"] for d in first)
-    first_pct = first_acc / first_total * 100 if first_total else 0
-
-    lines = []
-    lines.append(f"# Storm Creek OCR Daily Report — {report_date}")
-    lines.append("")
-    lines.append(f"Data source: Live Orders sheet, {total} orders logged, "
-                 f"{trend[0]['date']} to {trend[-1]['date']}.")
-    lines.append("")
-    lines.append("## Headline")
-    lines.append(f"- Overall accuracy (all logged orders): **{overall_pct:.1f}%** "
-                 f"({acc_total}/{total})")
-    lines.append(f"- Last 3 logged days: **{recent_pct:.1f}%** ({recent_acc}/{recent_total})")
-    lines.append(f"- First 3 logged days: **{first_pct:.1f}%** ({first_acc}/{first_total})")
-    trend_word = "improved" if recent_pct > first_pct else "declined"
-    lines.append(f"- Trend: accuracy has **{trend_word}** by "
-                 f"{abs(recent_pct - first_pct):.1f} points since the start of this window.")
-    lines.append("")
-
-    lines.append("## Daily trend")
-    lines.append("")
-    lines.append("| Date | Orders | Accurate | Accuracy % | OCR Issue | PO Issue | Storm Creek Issue |")
-    lines.append("|---|---|---|---|---|---|---|")
-    for d in trend:
-        lines.append(f"| {d['date']} | {d['total']} | {d['accurate']} | "
-                     f"{d['accuracy_pct']:.1f}% | {d['ocr']} | {d['po']} | {d['sc']} |")
-    lines.append("")
-
-    lines.append("## Error categorization (recurring themes in flagged orders)")
-    lines.append("")
-    lines.append(f"Out of {len(issue_rows)} flagged orders, comment themes break down as "
-                 "(a single order can carry more than one theme):")
-    lines.append("")
-    lines.append("| Theme | Count | % of flagged orders |")
-    lines.append("|---|---|---|")
-    for name, count in themes.most_common():
-        lines.append(f"| {name} | {count} | {count/len(issue_rows)*100:.1f}% |")
-    lines.append("")
-
-    lines.append("## Accounts/distributors needing the most attention")
-    lines.append("")
-    lines.append("(Accounts with 15+ orders in the logged window, sorted worst first)")
-    lines.append("")
-    lines.append("| Distributor | Orders | Accuracy % |")
-    lines.append("|---|---|---|")
-    for d in dists[:10]:
-        lines.append(f"| {d['distributor']} | {d['total']} | {d['accuracy_pct']:.1f}% |")
-    lines.append("")
-
-    lines.append("## Associate accuracy (orders processed)")
-    lines.append("")
-    lines.append("| Processed By | Orders | Accuracy % |")
-    lines.append("|---|---|---|")
-    for a in assocs:
-        lines.append(f"| {a['associate']} | {a['total']} | {a['accuracy_pct']:.1f}% |")
-    lines.append("")
-
-    return "\n".join(lines)
-
-
-def main():
-    if len(sys.argv) != 3:
-        print(__doc__)
-        sys.exit(1)
-    csv_path, out_path = sys.argv[1], sys.argv[2]
-    rows = load_rows(csv_path)
-    report_date = datetime.date.today().isoformat()
-    report = render_report(rows, report_date)
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(report)
-    print(f"Wrote report to {out_path}")
+    new, old = d[d.day.isin(days[-5:])], d[d.day.isin(days[-10:-5])]
+    mon = d[d.day.isin(days[-20:])]
+    rows = []
+    for a, g in mon[mon.Distributor != ""].groupby("Distributor"):
+        q = stats(g)
+        if q["n"] < 15:
+            continue
+        n5, o5 = stats(new[new.Distributor == a]), stats(old[old.Distributor == a])
+        top = sorted(theme_counts(g).items(), key=lambda kv: -kv[1])[:2]
+        f = lambda z: f"{z['acc']:.0f}% ({z['ok']}/{z['n']})" if z["n"] else "no orders"
+        rows.append((q["acc"], [a, q["n"], f"{q['acc']:.1f}%", q["ocr"], q["po"], f(o5), f(n5),
+                                ", ".join(f"{k} ({v})" for k, v in top) or "none"]))
+    L += ["## Accounts, last 20 logged days", "",
+          "Accounts with 15 or more orders, lowest accuracy first (top 15).", ""]
+    L += table(["Account", "Orders", "Accuracy", "OCR", "PO", "Previous 5 days", "Last 5 days", "Main OCR categories"],
+               [r for _, r in sorted(rows, key=lambda r: r[0])[:15]])
+    ac = mon[mon.acc]
+    ff = ac[ac["AX Comments"].str.contains(FALSE_FLAG, case=False, regex=True)]
+    err = ac[ac["AX Comments"].str.contains(r"not captured|incorrect|wrong", case=False)
+             & ~ac["AX Comments"].str.contains(FALSE_FLAG, case=False, regex=True)]
+    L += ["## Hidden inside \"Accurate Orders\", last 20 logged days", "",
+          f"- {len(ff)} orders were marked accurate but the reviewer noted an unnecessary flag.",
+          f"- {len(err)} orders were marked accurate although the comment describes a capture error.", ""]
+    L += [f"## All OCR errors on {last:%d %b}", ""]
+    L += table(["Batch", "Account", "PO", "Reviewer comment"],
+               [[r["Allotment"], cell(r["Distributor"], 45),
+                 # Sheets sometimes turns a missing/typed PO number into a date
+                 cell(r["PO Number"]) if not isinstance(r["PO Number"], datetime.datetime) else "(date in sheet)",
+                 cell(r["AX Comments"])] for _, r in t[t.ocr].iterrows()])
+    return "\n".join(L)
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) not in (3, 4):
+        sys.exit(__doc__)
+    notes = open(sys.argv[3], encoding="utf-8").read() if len(sys.argv) == 4 else ""
+    with open(sys.argv[2], "w", encoding="utf-8") as f:
+        f.write(render(load(sys.argv[1]), notes))
+    print("Wrote", sys.argv[2])
