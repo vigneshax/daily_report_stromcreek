@@ -9,7 +9,8 @@ Usage:
 
 Columns are read by name, so added or reordered columns are fine. Required:
 Date, Processed By, Order Status, PO Number, Distributor, AX Comments,
-Issue related. Rows without a date (unused numbered rows) are ignored.
+Issue related. Rows without a date (unused numbered rows) are ignored, and so are
+dated rows with no PO, status, comment or category (not filled in yet).
 """
 import csv
 import datetime
@@ -48,13 +49,15 @@ def parse_date(s):
 
 def load_rows(csv_path):
     with open(csv_path, newline="", encoding="utf-8") as f:
-        rows = [r for r in csv.DictReader(f) if r["Date"].strip()]
+        dated = [r for r in csv.DictReader(f) if r["Date"].strip()]
+    filled = ("PO Number", "Order Status", "AX Comments", "Issue related")
+    rows = [r for r in dated if any(r[c].strip() for c in filled)]
     for r in rows:
         r["_date"] = parse_date(r["Date"])
         r["_issue"] = r["Issue related"].strip()
         r["_dist"] = " ".join(r["Distributor"].split()) or "(blank)"
         r["_comment"] = " ".join(r["AX Comments"].split())
-    return rows
+    return rows, len(dated) - len(rows)
 
 
 def themes_of(row):
@@ -88,7 +91,7 @@ STAT_HEAD = ["Orders", "Accurate", "Accuracy", "OCR errors", "OCR error rate",
              "PO issue", "Storm Creek issue", "Uncategorized"]
 
 
-def render(rows, run_date):
+def render(rows, empty, run_date):
     by_day = defaultdict(list)
     for r in rows:
         by_day[r["_date"]].append(r)
@@ -104,6 +107,7 @@ def render(rows, run_date):
            "Accuracy = orders marked \"Accurate Orders\" / all logged orders. "
            "OCR errors = \"OCR Issue\" + \"OCR / Email Format\". "
            "Uncategorized = blank category, mostly rejected files.", "",
+           *([f"Left out: {empty} dated rows with no order details filled in.", ""] if empty else []),
            "<!-- ANALYSIS -->", "", "## Scorecard", ""]
     table(out, ["Period"] + STAT_HEAD, [
         stat_row(f"Latest day ({latest})", stats(day)),
@@ -174,7 +178,7 @@ def main():
     if len(sys.argv) != 3:
         print(__doc__)
         sys.exit(1)
-    report = render(load_rows(sys.argv[1]), datetime.date.today().isoformat())
+    report = render(*load_rows(sys.argv[1]), datetime.date.today().isoformat())
     with open(sys.argv[2], "w", encoding="utf-8") as f:
         f.write(report)
     print(f"Wrote report to {sys.argv[2]}")
