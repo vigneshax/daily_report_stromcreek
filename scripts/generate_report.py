@@ -39,6 +39,7 @@ THEMES = {
     "PO total / price": r"po total|price|pricing",
     "PO contact / email": r"po contact|contact email|po mail",
     "Ship date": r"ship ?date",
+    "Company name": r"company name (was )?(not |i?n?corr?ect)",
 }
 
 
